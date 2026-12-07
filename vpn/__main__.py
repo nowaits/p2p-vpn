@@ -236,6 +236,8 @@ def parse_args(argv=None):
         "--run-as-service", action='store_true', help="run as vpn service")
     parser.add_argument(
         "--p2p-test", action='store_true', help="test p2p throughout")
+    parser.add_argument(
+        "--forward-disable", action='store_true', help="test p2p throughout")
     parser.add_argument("--logfile", type=str, default=None,
                         help="if set, then running log redirect to file")
     parser.add_argument(
@@ -591,7 +593,7 @@ def setup_p2p_vpn(conf):
             vpn_tunnel_mgr.is_p2p = is_p2p
             return s
         else:
-            logging.error("NAT TCP Tunnel build timeout!")
+            logging.error("NAT UDP Tunnel build timeout!")
         return None
 
     if method == "tcp":
@@ -600,6 +602,10 @@ def setup_p2p_vpn(conf):
     else:
         udp_p2p_tunnel_build()
         tcp_p2p_tunnel_build()
+
+    if not s and conf.forward_disable:
+        logging.error("NAT p2p tunnel build failed!")
+        return None
 
     # 3. try tcp forward
     if not s:
