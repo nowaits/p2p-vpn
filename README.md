@@ -1,6 +1,13 @@
 ## p2p-vpn
 
-基于UDP协议的p2p vpn，支持windows/linux平台，支持NAT穿越
+基于UDP/TCP协议的p2p vpn
+
+- 支持windows/linux/android等平台
+- 支持NAT穿越
+- 支持局域网自动互联
+- 支持CS模式
+- 支持TCP/UDP转发
+- 支持根据延时统计自动切换tcp/udp两种隧道类型
 
 #### 依赖
 
@@ -42,6 +49,7 @@
 
 1. vpn多实例
 2. 流量加密
+3. cli管理
 
 ### DOC
 

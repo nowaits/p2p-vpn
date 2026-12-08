@@ -159,7 +159,7 @@ class VPNServer(object):
             }
         }
         '''
-        self._sock_info = {}
+        self._tcp_sock_info = {}
 
     def __gen_challenge(self, now):
         return hashlib.md5(str(now).encode()).hexdigest()[:16]
@@ -257,7 +257,7 @@ class VPNServer(object):
             client_waiting["time"] = now
             return
 
-        peer_ins, peer = items[1] if items[0][0] == instance_id else items[0]
+        peer_ins, peer = items[1 if items[0][0] == instance_id else 0]
         if peer["auth"] != info["auth"]:
             logging.info("Client: %s auth check failed!",
                          str(self._clients_waiting[user]))
@@ -435,7 +435,7 @@ class VPNServer(object):
             client["time"] = now
             return
 
-        peer = items[1][1] if items[0][0] == instance_id else items[0][1]
+        peer_ins, peer = items[1 if items[0][0] == instance_id else 0]
 
         # set forward table
         do_forward = False
@@ -567,33 +567,45 @@ class VPNServer(object):
             assert sock_info["user"] == user
             assert sock_info["instance_id"] == instance_id
 
+        def __remove_client_ins(tcp_client, ins_id):
+            #
+            # 1. 清空socket_info信息
+            # 2. 删除tcp_client/instance信息
+            #
+            fd = tcp_client["instance"][ins_id]["local-soc-fd"]
+            self._tcp_sock_info[fd]["user"] = ""
+            self._tcp_sock_info[fd]["instance_id"] = ""
+            del tcp_client["instance"][ins_id]
+
         # 1. remove timeout
-        for ins_id, ins in list(client["instance"].items()):
+        for ins_id, ins in client["instance"].items():
             if now - ins["time"] > 2:  # record out of date
                 logging.info(
                     "Record: %s:%d out of date(%.2f)",
                     ins["public-addr"], ins["public-port"],
                     now - ins["time"]
                 )
-                del client["instance"][ins_id]
+                assert ins_id != instance_id
+                __remove_client_ins(client, ins_id)
 
         items = list(client["instance"].items())
         if len(items) > 2:
             logging.error(
                 "More then 2 client using same accout!(%s)", str(items))
-            del self._udp_clients[user]
+            for ins_id, _ in client["instance"].items():
+                __remove_client_ins(client, ins_id)
             return
 
         if len(items) != 2:
             client["time"] = now
             return
 
-        peer = items[1][1] if items[0][0] == instance_id else items[0][1]
+        peer_ins, peer = items[1 if items[0][0] == instance_id else 0]
 
-        if peer["local-soc-fd"] not in self._sock_info:
+        if peer["local-soc-fd"] not in self._tcp_sock_info:
             # 对方socket已经无效
             client["time"] = now
-            del client["instance"][ins_id]
+            __remove_client_ins(client, peer_ins)
             return
 
         local["peer-soc-fd"] = peer["local-soc-fd"]
@@ -636,7 +648,7 @@ class VPNServer(object):
             "time": now,
         }).encode()
 
-        peer_sock_info = self._sock_info[local["peer-soc-fd"]]
+        peer_sock_info = self._tcp_sock_info[local["peer-soc-fd"]]
 
         sock_info["data"]["tx-left"] += libs.packet_pack(
             peer_info, libs.PacketHeader.control)
@@ -646,10 +658,10 @@ class VPNServer(object):
     def __remove_tcp_client_socket(self, s, peer_sock_remove_cb):
         fd = s.fileno()
         assert s.type == socket.SOCK_STREAM
-        assert fd in self._sock_info
+        assert fd in self._tcp_sock_info
         assert s in self._rx_socks
 
-        sock_info = self._sock_info[fd]
+        sock_info = self._tcp_sock_info[fd]
 
         if sock_info["user"] and sock_info["user"] in self._tcp_clients:
             user = sock_info["user"]
@@ -674,10 +686,10 @@ class VPNServer(object):
             forward = self._tcp_forward_table[fd]
             peer_fd = forward["peer-soc-fd"]
             assert fd != peer_fd
-            assert peer_fd in self._sock_info
+            assert peer_fd in self._tcp_sock_info
             assert peer_fd in self._tcp_forward_table
 
-            peer_sock = self._sock_info[peer_fd]["sock"]
+            peer_sock = self._tcp_sock_info[peer_fd]["sock"]
 
             peer_sock_remove_cb(peer_sock)
 
@@ -686,7 +698,7 @@ class VPNServer(object):
 
             del self._tcp_forward_table[fd]
             del self._tcp_forward_table[peer_fd]
-            del self._sock_info[peer_fd]
+            del self._tcp_sock_info[peer_fd]
 
             peer_sock.close()
 
@@ -698,7 +710,7 @@ class VPNServer(object):
             )
 
         self._rx_socks.remove(s)
-        del self._sock_info[fd]
+        del self._tcp_sock_info[fd]
         s.close()
 
     def run(self):
@@ -731,7 +743,7 @@ class VPNServer(object):
                     cs, addr = self._tcp_sock.accept()
                     cs.setblocking(False)
 
-                    self._sock_info[cs.fileno()] = {
+                    self._tcp_sock_info[cs.fileno()] = {
                         "public-addr": addr,
                         "user": "",
                         "instance_id": "",
@@ -746,9 +758,9 @@ class VPNServer(object):
                 else:
                     # tcp client
                     fd = s.fileno()
-                    assert fd in self._sock_info
+                    assert fd in self._tcp_sock_info
                     valid, d = libs.socket_recv(s)
-                    sock_info = self._sock_info[fd]
+                    sock_info = self._tcp_sock_info[fd]
 
                     if not valid:
                         self.__remove_tcp_client_socket(
@@ -759,8 +771,8 @@ class VPNServer(object):
                     if fd in self._tcp_forward_table:
                         forward = self._tcp_forward_table[fd]
                         forward_fd = forward["peer-soc-fd"]
-                        assert forward_fd in self._sock_info
-                        self._sock_info[forward_fd]["data"]["tx-left"] += d
+                        assert forward_fd in self._tcp_sock_info
+                        self._tcp_sock_info[forward_fd]["data"]["tx-left"] += d
                         continue
 
                     ok, ps, sock_info["data"]["rx-left"] = \
@@ -778,11 +790,11 @@ class VPNServer(object):
 
             for s in w:
                 fd = s.fileno()
-                if fd not in self._sock_info:
+                if fd not in self._tcp_sock_info:
                     continue
 
                 assert s.type == socket.SOCK_STREAM
-                sock_info = self._sock_info[fd]
+                sock_info = self._tcp_sock_info[fd]
                 if sock_info["data"]["tx-left"]:
                     ok, left = libs.socket_send(
                         s, sock_info["data"]["tx-left"])
@@ -791,6 +803,6 @@ class VPNServer(object):
                             f"socket send error {sock_info["data"]["tx-left"]}")
                     sock_info["data"]["tx-left"] = left
 
-            for _, sock_info in self._sock_info.items():
+            for _, sock_info in self._tcp_sock_info.items():
                 if len(sock_info["data"]["tx-left"]):
                     self._tx_socks.append(sock_info["sock"])
