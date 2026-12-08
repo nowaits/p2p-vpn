@@ -109,6 +109,7 @@ class VPNServer(object):
                         "time": 1787016962.6058931,
                         "auth": "7a72dc3a5b06eeac",
                         "local-addr": ["10.220.21.45", 32452],
+                        "p2p-method": "tcp",
                         "local-ipv4": [
                             ["192.168.20.240", 24],
                             ["10.220.21.45", 24],
@@ -124,6 +125,7 @@ class VPNServer(object):
                         "time": 1787016964.265457,
                         "auth": "7a72dc3a5b06eeac",
                         "local-addr": ["192.168.31.211", 32452],
+                        "p2p-method": "tcp",
                         "local-ipv4": [
                             ["192.168.31.211", 24],
                             ["192.168.31.221", 24],
@@ -194,15 +196,21 @@ class VPNServer(object):
             }).encode(), addr)
             return
 
-        for k in ["local-addr", "local-ipv4"]:
+        for k in ["local-addr", "local-ipv4", "p2p-method"]:
             if k not in info:
                 logging.info(f"Recv data: {str(info)} missing key:{k}")
                 return
+
+        if info["p2p-method"] not in ["tcp", "udp"]:
+            logging.info(
+                f"Recv data: {str(info)} p2p-method:{info["p2p-method"]} type error")
+            return
 
         local = {
             "local-addr": info["local-addr"],
             "local-ipv4": info["local-ipv4"],
             "public-addr": addr[0], "public-port": addr[1],
+            "p2p-method": info["p2p-method"],
             "time": now, "auth": info["auth"]
         }
         instance[instance_id] = local
@@ -249,7 +257,7 @@ class VPNServer(object):
             client_waiting["time"] = now
             return
 
-        peer = items[1][1] if items[0][0] == instance_id else items[0][1]
+        peer_ins, peer = items[1] if items[0][0] == instance_id else items[0]
         if peer["auth"] != info["auth"]:
             logging.info("Client: %s auth check failed!",
                          str(self._clients_waiting[user]))
@@ -263,13 +271,26 @@ class VPNServer(object):
         token = hmac.new(
             info["auth"].encode(), server_auth.encode(), digestmod='md5'
         ).hexdigest()[:16]
+
+        p2p_method = local["p2p-method"]
+        if p2p_method != peer["p2p-method"]:
+            #
+            # 如果两端用不同的方法协商，则统一切换到最先等待的实例配置
+            #
+            if local["time"] > peer["time"]:
+                p2p_method = peer["p2p-method"]
+            logging.info(
+                "p2p method unmatch, all to %s: %s/%s - %s/%s",
+                p2p_method,
+                instance_id, local["p2p-method"], peer_ins, peer["p2p-method"])
         local_content = json.dumps({
             "action": "peer-ready",
             "token": token,
             "public-addr": [local["public-addr"], local["public-port"]],
             "peer-addr": [peer["public-addr"], peer["public-port"]],
             "peer-local": peer["local-addr"],
-            "peer-ip4": peer["local-ipv4"]
+            "peer-ip4": peer["local-ipv4"],
+            "p2p-method": p2p_method,
         }).encode()
         peer_content = json.dumps({
             "action": "peer-ready",
@@ -277,7 +298,8 @@ class VPNServer(object):
             "public-addr": [peer["public-addr"], peer["public-port"]],
             "peer-addr": [local["public-addr"], local["public-port"]],
             "peer-local": local["local-addr"],
-            "peer-ip4": local["local-ipv4"]
+            "peer-ip4": local["local-ipv4"],
+            "p2p-method": p2p_method,
         }).encode()
 
         self._udp_clients[user] = {"time": now, "instance": {}, "token": token}

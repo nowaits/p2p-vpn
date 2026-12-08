@@ -251,7 +251,7 @@ class AuthCheckFailed(Exception):
     pass
 
 
-def waiting_nat_peer_online(conf, s):
+def waiting_nat_peer_online(conf, s, p2p_method="udp"):
     s.setblocking(False)
     s.bind(("0.0.0.0", 0))
     ws = [s]
@@ -292,12 +292,16 @@ def waiting_nat_peer_online(conf, s):
                 elif action == "peer-auth-failed":
                     raise AuthCheckFailed("peer auth failed!")
                 elif action == "peer-ready":
-                    for k in ["token", "public-addr", "peer-addr", "peer-local", "peer-ip4"]:
+                    for k in ["token", "public-addr", "peer-addr", "peer-local", "peer-ip4", "p2p-method"]:
                         if k not in info:
                             raise Exception(
                                 "response format error!(%s)", str(info))
+                    if info["p2p-method"] not in ["tcp", "udp"]:
+                        raise Exception(
+                            "response format error!(%s) p2p-methd type error", str(info))
+
                     return info["token"], info["public-addr"], \
-                        info["peer-addr"], info["peer-local"], info["peer-ip4"]
+                        info["peer-addr"], info["peer-local"], info["peer-ip4"], info["p2p-method"]
                 else:
                     logging.error("Unknow action:%s", action)
                     continue
@@ -309,6 +313,7 @@ def waiting_nat_peer_online(conf, s):
                 "action": "wait-peer",
                 "local-addr": s.getsockname(),
                 "local-ipv4": local_ips,
+                "p2p-method": p2p_method,
             }
 
             if challenge:
@@ -462,12 +467,15 @@ def setup_p2p_vpn(conf):
         logging.error("Missing user or passwd for p2p vpn!")
         sys.exit()
 
+    method, tcp_last_delay, udp_last_delay = vpn_tunnel_mgr.p2p_preferd_method()
+
     # do waiting peer online
-    logging.info("Instance %s Waiting peer online...", conf.instance_id)
+    logging.info("Instance %s/%s Waiting peer online...",
+                 conf.instance_id, method)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    token, public_addr, peer_addr, peer_local, peer_ipv4 = \
-        waiting_nat_peer_online(conf, s)
+    token, public_addr, peer_addr, peer_local, peer_ipv4, p2p_method = \
+        waiting_nat_peer_online(conf, s, method)
 
     local_vpn_ok = False
     if public_addr[0] == peer_addr[0]:
@@ -553,12 +561,9 @@ def setup_p2p_vpn(conf):
     logging.info(f"Begin building NAT-Tunnel...")
     s = None
 
-    method, tcp_last_delay, udp_last_delay = vpn_tunnel_mgr.p2p_preferd_method()
-
     def tcp_p2p_tunnel_build():
         nonlocal s
-        if s:
-            return s
+        assert not s
 
         if tcp_last_delay >= vpn_tunnel_mgr.delay_max:
             return None
@@ -581,8 +586,7 @@ def setup_p2p_vpn(conf):
 
     def udp_p2p_tunnel_build():
         nonlocal s
-        if s:
-            return s
+        assert not s
 
         if udp_last_delay >= vpn_tunnel_mgr.delay_max:
             return None
@@ -596,12 +600,10 @@ def setup_p2p_vpn(conf):
             logging.error("NAT UDP Tunnel build timeout!")
         return None
 
-    if method == "tcp":
+    if p2p_method == "tcp":
         tcp_p2p_tunnel_build()
-        udp_p2p_tunnel_build()
     else:
         udp_p2p_tunnel_build()
-        tcp_p2p_tunnel_build()
 
     if not s and conf.forward_disable:
         logging.error("NAT p2p tunnel build failed!")
