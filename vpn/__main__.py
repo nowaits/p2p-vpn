@@ -157,16 +157,18 @@ class VPNTunnelManager:
 
         return sum(last_record["delay"])/len(last_record["delay"])
 
-    def p2p_preferd_method(self):
+    def p2p_preferd_method(self, default_p2p_method):
         tcp_reconnect_times = len(self._p2p_last_24h_connect[True])
         udp_reconnect_times = len(self._p2p_last_24h_connect[False])
 
         delay_tcp = self.__get_last_connect_avg_delay(True)
         delay_udp = self.__get_last_connect_avg_delay(False)
 
-        m = "tcp"
-        if tcp_reconnect_times > udp_reconnect_times:
+        m = default_p2p_method
+        if m == "tcp" and tcp_reconnect_times > udp_reconnect_times:
             m = "udp"
+        elif m == "udp" and tcp_reconnect_times < udp_reconnect_times:
+            m = "tcp"
 
         return m, delay_tcp, delay_udp
 
@@ -237,7 +239,9 @@ def parse_args(argv=None):
     parser.add_argument(
         "--p2p-test", action='store_true', help="test p2p throughout")
     parser.add_argument(
-        "--forward-disable", action='store_true', help="test p2p throughout")
+        "--default-p2p-method", choices=["tcp", "udp"], default="udp", help="default p2p method")
+    parser.add_argument(
+        "--forward-disable", action='store_true', help="forward disabled")
     parser.add_argument("--logfile", type=str, default=None,
                         help="if set, then running log redirect to file")
     parser.add_argument(
@@ -467,7 +471,8 @@ def setup_p2p_vpn(conf):
         logging.error("Missing user or passwd for p2p vpn!")
         sys.exit()
 
-    method, tcp_last_delay, udp_last_delay = vpn_tunnel_mgr.p2p_preferd_method()
+    method, tcp_last_delay, udp_last_delay = \
+        vpn_tunnel_mgr.p2p_preferd_method(conf.default_p2p_method)
 
     # do waiting peer online
     logging.info("Instance %s/%s Waiting peer online...",
