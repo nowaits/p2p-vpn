@@ -38,10 +38,9 @@ class VPNTunnelManager:
     #
     #   A) 隧道协商成功时，隧道类型为：
     #       a) p2p类型:
-    #           1. p2p协商成功事件+1
-    #           2. 记录成功事件R，并保存24小时内所有的R
-    #           3. 隧道正常工作时，会通过心跳计算路径时延，并保存到对应的R中
-    #           4. 当时延大于delay_max且隧道运行时间大于5min时，隧道会自动断开，进入重新协商逻辑
+    #           1. 记录事件R，包括是否成功，并保存24小时内所有的R
+    #           2. 隧道正常工作时，会通过心跳计算路径时延，并保存到对应的R中
+    #           3. 当时延大于delay_max且隧道运行时间大于5min时，隧道会自动断开，进入重新协商逻辑
     #       b) forward类型:
     #           1. 重置p2p隧道事件（删除所有p2p记录的R）
     #           2. 如果生命周期内p2p隧道协商成功过，且forward隧道维持大于1h，
@@ -54,12 +53,7 @@ class VPNTunnelManager:
     #       3. 2未成功创建，则进入隧道协商逻辑
     #
     #   C) 隧道协商逻辑
-    #       1. 计算24小时内，p2p tcp/udp类型隧道成功创建的次数: tcp-time/udp-time
-    #       2. 计算最近一次p2p tcp/udp类型隧道工作时的平均时延: tcp-delay/udp-delay
-    #       3. 优先尝试tcp-time/udp-time最小的类型：每种类型对应的
-    #           delay > delay_max时，跳过协商
-    #       4. 以上三步完成之后，如果隧道还未协商成功，则依次尝试forward tcp/forward udp
-    #           直到成功为止
+    #       参考：p2p_preferd_method实现
     #
     #   D) 其它
     #       1. 如果网络不能打洞，则隧道最终维持在tcp/udp forward类型
@@ -69,47 +63,11 @@ class VPNTunnelManager:
         self.delay = 0
         self.delay_max = 100e3  # 100ms
         self.is_tcp = True
-        self.start_time = True
-        self.connect_time = 0
-        self._is_p2p = True
-        self._p2p_ok_time = 0
-
-        self._p2p_last_24h_connect = [[], []]
-
-    @property
-    def is_p2p(self):
-        return self._is_p2p
-
-    @is_p2p.setter
-    def is_p2p(self, value):
-        #
-        #   设置之前，保证self.is_tcp方法已经被正确设置
-        #
-        self._is_p2p = value
-        if self._is_p2p:
-            self._p2p_ok_time += 1
-            record = {"time": time.time(), "delay": []}
-
-            self._p2p_last_24h_connect[self.is_tcp].append(record)
-            #
-            # 删除超过24小时的记录
-            #
-
-            def filter_last_24h(rs):
-                if not rs:
-                    return []
-                last_record = rs[-1]
-                return [r for r in rs if last_record["time"] - r["time"] < 3600 * 24]
-
-            self._p2p_last_24h_connect[0] = filter_last_24h(
-                self._p2p_last_24h_connect[0])
-            self._p2p_last_24h_connect[1] = filter_last_24h(
-                self._p2p_last_24h_connect[1])
-        else:
-            self._p2p_last_24h_connect = [[], []]
-
-        self.connect_time += 1
         self.start_time = time.time()
+        self.connect_time = [[[0, 0], [0, 0]], [[0, 0], [0, 0]]]  # [is_p2p][is_tcp][is_ok]
+        self.is_p2p = True
+        self._p2p_ok_time = 0
+        self._p2p_last_24h_try_connect = [[], []]
 
     def update_delay(self, delay):
         #
@@ -130,8 +88,8 @@ class VPNTunnelManager:
         #
         self.delay = int(delay + (self.delay - delay)/16)
         if self.is_p2p:
-            rs = self._p2p_last_24h_connect[self.is_tcp]
-            assert len(rs) > 0
+            rs = self._p2p_last_24h_try_connect[self.is_tcp]
+            assert len(rs) > 0 and rs[-1]["ok"] == True
 
             rs[-1]["delay"].append(self.delay)
             #
@@ -147,7 +105,7 @@ class VPNTunnelManager:
             return self._p2p_ok_time > 0 and time.time() - self.start_time >= 3600, msg
 
     def __get_last_connect_avg_delay(self, is_tcp):
-        rs = self._p2p_last_24h_connect[is_tcp]
+        rs = self._p2p_last_24h_try_connect[is_tcp]
         if len(rs) == 0:
             return 0
 
@@ -157,20 +115,61 @@ class VPNTunnelManager:
 
         return sum(last_record["delay"])/len(last_record["delay"])
 
-    def p2p_preferd_method(self, default_p2p_method):
-        tcp_reconnect_times = len(self._p2p_last_24h_connect[True])
-        udp_reconnect_times = len(self._p2p_last_24h_connect[False])
+    def connect_result(self, is_p2p, is_tcp, is_ok):
+        self.is_p2p = is_p2p
+        self.is_tcp = is_tcp
+        self.connect_time[is_p2p][is_tcp][is_ok] += 1
 
+        self.start_time = time.time()
+
+        if not is_p2p:
+            if is_ok:
+                # forward tunnel成功创建时，重置所有p2p记录
+                self._p2p_last_24h_try_connect = [[], []]
+            return
+
+        rs = self._p2p_last_24h_try_connect[is_tcp]
+
+        rs.append({"time": time.time(), "delay": [], "ok": is_ok})
+
+        def filter_last_24h(rs):
+            if not rs:
+                return []
+            last_record = rs[-1]
+            return [r for r in rs if last_record["time"] - r["time"] < 3600 * 24]
+
+        self._p2p_last_24h_try_connect[is_tcp] = filter_last_24h(rs)
+
+    def p2p_preferd_method(self, default_p2p_method):
         delay_tcp = self.__get_last_connect_avg_delay(True)
         delay_udp = self.__get_last_connect_avg_delay(False)
 
-        m = default_p2p_method
-        if m == "tcp" and tcp_reconnect_times > udp_reconnect_times:
-            m = "udp"
-        elif m == "udp" and tcp_reconnect_times < udp_reconnect_times:
-            m = "tcp"
+        def connect_times(is_tcp):
+            ok_n, all_n = 0, 0
+            for r in self._p2p_last_24h_try_connect[is_tcp]:
+                if r["ok"]:
+                    ok_n += 1
+                all_n += 1
+            return ok_n, all_n
 
-        return m, delay_tcp, delay_udp
+        tcp_ok_time, tcp_all_time = connect_times(True)
+        udp_ok_time, udp_all_time = connect_times(False)
+
+        m = default_p2p_method
+        if m == "tcp":
+            if delay_tcp >= self.delay_max:
+                m = "udp" if delay_udp < self.delay_max else None
+            elif tcp_ok_time > udp_ok_time and (
+                    udp_ok_time > 0 or udp_all_time == 0):
+                m = "udp"
+        elif m == "udp":
+            if delay_udp >= self.delay_max:
+                m = "tcp" if delay_tcp < self.delay_max else None
+            elif udp_ok_time > tcp_ok_time and (
+                    tcp_ok_time > 0 or tcp_all_time == 0):
+                m = "tcp"
+
+        return m
 
 
 vpn_tunnel_mgr = VPNTunnelManager()
@@ -471,8 +470,7 @@ def setup_p2p_vpn(conf):
         logging.error("Missing user or passwd for p2p vpn!")
         sys.exit()
 
-    method, tcp_last_delay, udp_last_delay = \
-        vpn_tunnel_mgr.p2p_preferd_method(conf.default_p2p_method)
+    method = vpn_tunnel_mgr.p2p_preferd_method(conf.default_p2p_method)
 
     # do waiting peer online
     logging.info("Instance %s/%s Waiting peer online...",
@@ -570,9 +568,6 @@ def setup_p2p_vpn(conf):
         nonlocal s
         assert not s
 
-        if tcp_last_delay >= vpn_tunnel_mgr.delay_max:
-            return None
-
         # 1. try tcp p2p
         for t in range(3):
             #
@@ -581,11 +576,11 @@ def setup_p2p_vpn(conf):
             #
             s, is_p2p = nat_tunnel_build_tcp(conf, token)
             if s:
-                vpn_tunnel_mgr.is_tcp = True
-                vpn_tunnel_mgr.is_p2p = is_p2p
+                vpn_tunnel_mgr.connect_result(is_p2p, True, True)
                 return s
             logging.warning(f"NAT TCP tunnel connect {t + 1}/{3} timeout")
 
+        vpn_tunnel_mgr.connect_result(True, True, False)
         logging.error("NAT TCP Tunnel build timeout!")
         return None
 
@@ -593,21 +588,20 @@ def setup_p2p_vpn(conf):
         nonlocal s
         assert not s
 
-        if udp_last_delay >= vpn_tunnel_mgr.delay_max:
-            return None
-
         s, is_p2p = nat_tunnel_build_udp(conf, token)
         if s:
-            vpn_tunnel_mgr.is_tcp = False
-            vpn_tunnel_mgr.is_p2p = is_p2p
+            vpn_tunnel_mgr.connect_result(is_p2p, False, True)
+
             return s
         else:
             logging.error("NAT UDP Tunnel build timeout!")
+
+        vpn_tunnel_mgr.connect_result(True, False, False)
         return None
 
     if p2p_method == "tcp":
         tcp_p2p_tunnel_build()
-    else:
+    elif p2p_method == "udp":
         udp_p2p_tunnel_build()
 
     if not s and conf.forward_disable:
@@ -618,16 +612,16 @@ def setup_p2p_vpn(conf):
     if not s:
         s, is_p2p = nat_tunnel_build_tcp(conf, token, True)
         if s:
-            vpn_tunnel_mgr.is_tcp = True
-            vpn_tunnel_mgr.is_p2p = is_p2p
+            assert not is_p2p
+            vpn_tunnel_mgr.connect_result(False, True, True)
 
     # 4. try udp forward
     if not s:
         logging.error("TCP forward build timeout!")
         s, is_p2p = nat_tunnel_build_udp(conf, token, True)
         if s:
-            vpn_tunnel_mgr.is_tcp = False
-            vpn_tunnel_mgr.is_p2p = is_p2p
+            assert not is_p2p
+            vpn_tunnel_mgr.connect_result(False, False, True)
 
     if not s:
         logging.error("UDP forward build timeout!")

@@ -31,8 +31,7 @@ class VPN(object):
         # 使用socket解决windows平台下，select不支持tun文件问题
         self._mock_sock = socket.socketpair()
         self._threads = []
-        self._vpn_tunnel_mgr = vpn_tunnel_mgr
-        self._vpn_tunnel_mgr.delay = 0
+        self._mgr = vpn_tunnel_mgr
 
     def __enter__(self):
         return self
@@ -101,17 +100,19 @@ class VPN(object):
             last_tx = self._tx_rate.total()[0]
             last_rx = self._rx_rate.total()[0]
 
+            a = self._mgr.connect_time[self._mgr.is_p2p][self._mgr.is_tcp]
+
             logging.info(
-                "%s%s(%d) Rate(%s) "
+                "%s%s(%d/%d) Rate(%s) "
                 "RX-TX=%s/%s-%s/%s TOTAL=%s/%s Delay=%d" % (
-                    "T" if self._vpn_tunnel_mgr.is_tcp else "U",
-                    "P" if self._vpn_tunnel_mgr.is_p2p else "F",
-                    self._vpn_tunnel_mgr.connect_time,
+                    "T" if self._mgr.is_tcp else "U",
+                    "P" if self._mgr.is_p2p else "F",
+                    a[1], a[0] + a[1],
                     libs.format_time_diff(index),
                     r0[1], a0[1],
                     r1[1], a1[1],
                     t0[1], t1[1],
-                    int(self._vpn_tunnel_mgr.delay)))
+                    int(self._mgr.delay)))
 
         logging.info("status thread exit!")
 
@@ -208,7 +209,7 @@ class VPN(object):
                                     need_send_heart_ack = False
                                     seq = int(h[1])
                                     if seq != 0:
-                                        should_terminate, msg = self._vpn_tunnel_mgr.update_delay(
+                                        should_terminate, msg = self._mgr.update_delay(
                                             # 单程时延
                                             int(1e6*(now - float(h[2]))/2)
                                         )
